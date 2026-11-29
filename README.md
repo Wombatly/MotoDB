@@ -857,6 +857,15 @@ Requests: `pyflakes` + Unit-Tests unter Python 3.14, danach Docker-Build der
 Test-Stage und des Runtime-Images inklusive Start als Nicht-Root und Warten
 auf `healthy`.
 
+### Dependabot
+
+`.github/dependabot.yml` öffnet jeden Montag Update-PRs für `requirements.txt`,
+das Docker-Basisimage und die GitHub Actions. Minor- und Patch-Updates kommen
+gebündelt in einem PR, Major-Updates einzeln. Sicherheitsupdates öffnet
+Dependabot sofort. Gemergt wird nach grüner CI; auf dem Pi kommt das Update
+erst mit dem üblichen manuellen Deploy an (Backup, `git pull`, `docker build`,
+`apply-config.sh`).
+
 ### Raspberry Pi
 
 Eine ausführliche Deployment-Anleitung steht in:

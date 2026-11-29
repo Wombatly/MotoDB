@@ -1,0 +1,47 @@
+# Dependabot: wöchentliche Update-PRs für Python-Pakete, das Docker-Basisimage
+# und die GitHub Actions. Kleine Updates (minor/patch) kommen gebündelt in
+# einem PR pro Bereich, Major-Updates einzeln. Sicherheitsupdates öffnet
+# Dependabot unabhängig vom Zeitplan sofort.
+#
+# Gemergt wird erst nach grüner CI; deployt wird danach wie gewohnt manuell
+# (Backup, git pull, docker build, apply-config.sh).
+version: 2
+updates:
+  - package-ecosystem: pip
+    directory: /
+    schedule:
+      interval: weekly
+      day: monday
+      time: "06:00"
+      timezone: Europe/Berlin
+    open-pull-requests-limit: 5
+    commit-message:
+      prefix: "Abhaengigkeiten"
+    groups:
+      python-klein:
+        update-types: [minor, patch]
+
+  - package-ecosystem: docker
+    directory: /
+    schedule:
+      interval: weekly
+      day: monday
+      time: "06:00"
+      timezone: Europe/Berlin
+    open-pull-requests-limit: 2
+    commit-message:
+      prefix: "Docker"
+
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: weekly
+      day: monday
+      time: "06:00"
+      timezone: Europe/Berlin
+    open-pull-requests-limit: 3
+    commit-message:
+      prefix: "CI"
+    groups:
+      actions:
+        update-types: [minor, patch]
