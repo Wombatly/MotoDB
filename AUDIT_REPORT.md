@@ -1,6 +1,6 @@
 # MotoDB Audit-Report
 
-Datum: 2026-09-13, Nachträge 2026-09-17 und 2026-10-22 (siehe unten)
+Datum: 2026-09-13, Nachträge 2026-09-17, 2026-10-22 und 2026-11-29 (siehe unten)
 Umfang: Security, Korrektheit, Konsistenz (Code ↔ Doku ↔ Betrieb) und
 Veröffentlichungsreife.
 Vorheriger Report: 2026-06-07 (dieser Report ersetzt ihn).
@@ -210,7 +210,7 @@ OK** (36 bestehende + 5 neue).
 
 ### Weiterhin bewusst offen
 
-Sitzungs-Timeout, Passwortwechsel loggt andere Sitzungen nicht aus,
+Sitzungs-Timeout, Passwortwechsel loggt andere Sitzungen nicht aus (erledigt 2026-11-29),
 Rate-Limit pro Worker, HTTP-Klartext im LAN (über Tailscale HTTPS),
 Alembic-Migrationen.
 
@@ -253,3 +253,68 @@ dem Deploy: `data/backups/pre-updates-deploy_20261022_101524`.
 
 Unverändert die Punkte aus „Weiterhin bewusst offen“ oben sowie die
 Compose-↔-`docker run`-Doppelung im Betrieb.
+
+## Nachtrag 2026-11-29: Sicherheits- und Update-Prüfung
+
+Anlass: Update- und Schwachstellen-Prüfung. `pip-audit` (PyPI- und
+OSV-Datenbank) meldet für die installierten Pakete keine bekannten Lücken.
+Die Code-Durchsicht ergab sechs Befunde; alle wurden mit einem Probe-Skript
+gegen eine Wegwerf-Instanz nachgestellt und nach dem Fix erneut geprüft.
+
+### Behoben (Code)
+
+1. **Mittel – Fremde Uploads über `..` im Pfad.** `/uploads/<eigene_id>/../<fremde_id>/…`
+   prüfte den Besitz am ersten URL-Segment, ausgeliefert wurde aber der
+   aufgelöste Pfad. Fix: Besitzprüfung am aufgelösten Pfad, erst danach
+   Existenzprüfung (kein Existenz-Orakel für fremde Dateien).
+2. **Mittel – Sitzungen überlebten Kontolöschung und Passwortwechsel.** Die
+   Sitzung enthielt nur die Nutzer-ID; SQLite vergibt die ID eines gelöschten
+   letzten Kontos neu, ein noch angemeldetes Gerät sah dann das neue Konto.
+   Fix: Sitzungs-ID = ID + HMAC über den Passwort-Hash (`User.get_id`).
+   Erledigt damit auch den bisher offenen Punkt „Passwortwechsel loggt andere
+   Sitzungen nicht aus“. Einmalig müssen sich alle Nutzer neu anmelden.
+3. **Niedrig – Letzter Admin konnte sich selbst löschen.** Beim nächsten Start
+   wurde dann ein registriertes Konto `admin` still zum Admin bzw. der
+   Default-Admin mit bekanntem Passwort angelegt. Fix: Selbstlöschung des
+   letzten Admins gesperrt; ein bestehendes Konto `admin`/`admin@localhost`
+   wird nicht mehr befördert (Log-Warnung statt dessen).
+4. **Niedrig – Open Redirect über `next`.** Browser entfernen Tab/Zeilenumbruch
+   aus URLs, `/\t/evil.example` wurde zu `//evil.example`; ein Zeilenumbruch
+   führte zu einem 500er. Fix: Steuerzeichen und Backslash werden abgelehnt.
+5. **Niedrig – 500er durch API-Eingaben.** Objekte/Listen in Textfeldern,
+   Zahlen über dem SQLite-Integer-Bereich, Hochzahlen wie „²“ (`str.isdigit`)
+   und eine Liste statt Objekt bei der Datenblatt-Reihenfolge. Fix:
+   `clean_text`, `parse_int` nur mit ASCII-Ziffern und Obergrenze,
+   Typprüfung für `order`.
+6. **Niedrig – `/api/sync` ohne Mengenlimit.** Fix: höchstens 100 Einträge je
+   Liste und Request; der Rest bleibt beim Client und geht beim nächsten Sync mit.
+
+### Abhängigkeiten
+
+| Paket | vorher | jetzt | Anmerkung |
+|---|---|---|---|
+| pypdf | 7.0.1 | 7.2.0 | Härtungen gegen präparierte PDFs (7.1.1, 7.2.0) |
+| gunicorn | 27.0.0 | 27.0.1 | Bugfixes (ASGI, hier nicht genutzt) |
+| SQLAlchemy / fonttools (transitiv) | 2.1.8 / 4.68.0 | 2.1.9 / 4.69.1 | |
+| Debian-Pakete im Image | glibc, OpenSSL u. a. veraltet | aktuell | `apt-get upgrade` im Dockerfile, da das Basis-Image Fixes erst verzögert enthält |
+
+Verifikation: Test-Stage → pyflakes sauber, **50 Tests OK** (43 bestehende +
+7 neue), keine DeprecationWarnings; im neuen Image keine offenen apt-Updates.
+
+### Betrieb (außerhalb des Repos, beim Betreiber)
+
+- **Tailscale abgemeldet** seit 2026-11-22 (Node-Key abgelaufen,
+  `NeedsLogin`): `sudo tailscale up`, Key-Ablauf für den Pi ggf. deaktivieren.
+  Bis dahin ist Portainer (an die Tailscale-IP gebunden) nicht erreichbar.
+- Host-Updates: u. a. Kernel 6.18.60, Docker 29.10.1 (Sicherheitsfixes),
+  nginx `deb13u11`, sudo, OpenSSL 3.5.9, glibc (Debian 13.8).
+- Portainer 2.45.3 → 2.45.4 (Sicherheits-Release; erst nach Tailscale-Login,
+  sonst scheitert das Binden an die Tailscale-IP).
+- `unattended-upgrades` ist nicht installiert; Dependabot-Alerts im
+  öffentlichen Repo sind aus; `/srv/motorrad-service/app/.env` ist
+  world-readable (`chmod 600`).
+
+### Weiterhin bewusst offen
+
+Sitzungs-Timeout, Rate-Limit pro Worker, HTTP-Klartext im LAN,
+Alembic-Migrationen, Sicherungsort auf `/data` einschränken.

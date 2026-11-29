@@ -175,11 +175,39 @@ def parse_date(value):
         raise InvalidDateError(f"Ungueltiges Datum: {value!r}") from error
 
 
+# Groesster Wert, der als SQLite-INTEGER gespeichert werden kann; groessere
+# Zahlen fuehrten beim Speichern zu einem OverflowError (500).
+MAX_SQLITE_INTEGER = 2**63 - 1
+ASCII_DIGITS = frozenset("0123456789")
+
+
+def is_ascii_number(value):
+    """True fuer nicht-leere Ziffernfolgen aus 0-9 (anders als str.isdigit)."""
+    return bool(value) and all(character in ASCII_DIGITS for character in value)
+
+
 def parse_int(value):
-    if value in (None, ""):
+    if value in (None, "") or isinstance(value, (dict, list)):
         return None
-    digits = "".join(character for character in str(value) if character.isdigit())
-    return int(digits) if digits else None
+    # Nur ASCII-Ziffern: str.isdigit() akzeptiert auch "²", das int() ablehnt.
+    digits = "".join(character for character in str(value) if character in ASCII_DIGITS)
+    # Laengenpruefung vor int(): sehr lange Ziffernfolgen sind ohnehin zu gross
+    # und wuerden Pythons Limit fuer int-Umwandlungen ausloesen.
+    if not digits or len(digits) > 19:
+        return None
+    number = int(digits)
+    return number if number <= MAX_SQLITE_INTEGER else None
+
+
+def clean_text(value):
+    """Textfeld aus Formular oder JSON: Strings bleiben, Zahlen werden zu Text,
+    Objekte/Listen (nur per JSON moeglich) werden verworfen statt beim
+    Speichern einen 500er auszuloesen."""
+    if value is None or isinstance(value, str):
+        return value
+    if isinstance(value, (int, float)) and not isinstance(value, bool):
+        return str(value)
+    return None
 
 
 def read_csv_text(file_storage, max_bytes=MAX_CSV_FILE_BYTES):

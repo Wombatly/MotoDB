@@ -1,4 +1,8 @@
+import hashlib
+import hmac
+
 from app.timeutils import utcnow
+from flask import current_app
 from flask_login import UserMixin
 from werkzeug.security import generate_password_hash, check_password_hash
 
@@ -26,6 +30,21 @@ class User(UserMixin, db.Model):
 
     def check_password(self, password):
         return check_password_hash(self.password_hash, password)
+
+    def session_fingerprint(self):
+        """Kurzer, vom Passwort-Hash abgeleiteter Wert fuer die Sitzung.
+
+        Aendert sich mit jedem Passwortwechsel (neues Salt) und ist fuer ein
+        neu angelegtes Konto immer anders. So enden alte Sitzungen, wenn das
+        Passwort geaendert wird, und eine Sitzung eines geloeschten Kontos
+        greift nicht auf ein neues Konto mit wiederverwendeter ID zu.
+        """
+        key = current_app.config["SECRET_KEY"].encode()
+        digest = hmac.new(key, self.password_hash.encode(), hashlib.sha256)
+        return digest.hexdigest()[:32]
+
+    def get_id(self):
+        return f"{self.id}:{self.session_fingerprint()}"
 
 
 class Motorcycle(db.Model):

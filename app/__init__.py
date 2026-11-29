@@ -1,6 +1,7 @@
 from contextlib import contextmanager
 from app.timeutils import utcnow
 import fcntl
+import hmac
 import mimetypes
 import os
 from pathlib import Path
@@ -96,9 +97,20 @@ def create_app():
     login_manager.login_message = 'Bitte melde dich an.'
 
     @login_manager.user_loader
-    def load_user(user_id):
+    def load_user(session_id):
+        # Format "<id>:<fingerprint>" (siehe User.get_id). Sitzungen im alten
+        # Format ohne Fingerprint gelten als abgemeldet.
         from app.models import User
-        return db.session.get(User, int(user_id))
+        from app.utils import is_ascii_number
+        user_id, _, fingerprint = (session_id or "").partition(":")
+        if not is_ascii_number(user_id) or len(user_id) > 18 or not fingerprint:
+            return None
+        user = db.session.get(User, int(user_id))
+        expected = user.session_fingerprint() if user else ""
+        # Bytes vergleichen: compare_digest wirft bei Nicht-ASCII-Strings.
+        if user is None or not hmac.compare_digest(fingerprint.encode(), expected.encode()):
+            return None
+        return user
 
     app.add_template_global(uses_default_admin_password, "uses_default_admin_password")
 
@@ -385,18 +397,32 @@ def ensure_admin(public_hosting=False):
             "und MOTODB_ADMIN_PASSWORD an."
         )
 
-    admin = upsert_admin("admin", DEFAULT_ADMIN_EMAIL, DEFAULT_ADMIN_PASSWORD, reset_password=False)
+    # Ein bestehendes Konto "admin" bzw. admin@localhost stammt dann aus der
+    # offenen Registrierung und darf nicht still zum Admin werden.
+    existing_user = User.query.filter(
+        db.or_(User.username == "admin", db.func.lower(User.email) == DEFAULT_ADMIN_EMAIL)
+    ).first()
+    if existing_user:
+        from flask import current_app
+
+        current_app.logger.warning(
+            "Kein Admin vorhanden und das Konto '%s' blockiert den Default-Admin. "
+            "Lege einen Admin ueber MOTODB_ADMIN_USERNAME, MOTODB_ADMIN_EMAIL und "
+            "MOTODB_ADMIN_PASSWORD an.",
+            existing_user.username,
+        )
+        return
+
+    admin = upsert_admin("admin", DEFAULT_ADMIN_EMAIL, DEFAULT_ADMIN_PASSWORD)
     if admin is not None:
         print("WARNUNG: Default Admin erstellt: admin@localhost / change-me-please")
         flag_default_admin_password(admin)
 
 
-def upsert_admin(username, email, password, reset_password=True):
+def upsert_admin(username, email, password):
     """Admin anlegen oder einen bestehenden Nutzer mit diesem Namen/dieser E-Mail
-    zum Admin machen. Gibt den neu angelegten Nutzer zurueck, sonst None.
-
-    reset_password=False laesst das Passwort eines bestehenden Nutzers in Ruhe
-    (Default-Admin-Fall: ein vorhandenes "admin"-Konto behaelt sein Passwort).
+    zum Admin machen (Passwort wird gesetzt). Gibt den neu angelegten Nutzer
+    zurueck, sonst None.
     """
     from app.models import User
     from sqlalchemy.exc import IntegrityError
@@ -407,8 +433,7 @@ def upsert_admin(username, email, password, reset_password=True):
     if existing_user:
         existing_user.is_admin = True
         existing_user.consent_accepted_at = existing_user.consent_accepted_at or utcnow()
-        if reset_password:
-            existing_user.set_password(password)
+        existing_user.set_password(password)
         db.session.commit()
         return None
 

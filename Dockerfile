@@ -6,7 +6,10 @@ ENV PYTHONUNBUFFERED=1
 
 WORKDIR /app
 
+# "upgrade" holt Debian-Sicherheitsupdates, die im Basis-Image noch fehlen
+# (das offizielle python-Image wird nicht nach jedem Debian-Fix neu gebaut).
 RUN apt-get update \
+    && apt-get upgrade -y --no-install-recommends \
     && apt-get install -y --no-install-recommends libjpeg62-turbo zlib1g \
     && rm -rf /var/lib/apt/lists/*
 
