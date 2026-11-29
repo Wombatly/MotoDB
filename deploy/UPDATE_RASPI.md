@@ -113,6 +113,25 @@ sudo reboot
 
 Danach prüfen, ob noch etwas aussteht (`apt list --upgradable`,
 `ls /var/run/reboot-required`) und den Schnelltest oben ausführen.
+`apt update` nicht weglassen: Ohne aktuelle Paketlisten spielt
+`full-upgrade` nur einen Teil der Updates ein.
+
+Sicherheitsupdates von Debian spielt `unattended-upgrades` täglich selbst ein
+(`/etc/apt/apt.conf.d/20auto-upgrades`, Override in `52motodb-unattended`:
+kein automatischer Reboot). Kernel, Docker und Tailscale kommen aus eigenen
+Paketquellen und bleiben bei diesem manuellen Durchlauf. Das Protokoll steht
+in `/var/log/unattended-upgrades/`.
+
+**Tailscale:** Läuft der Node-Key ab (`tailscale status` zeigt `NeedsLogin`),
+mit `sudo tailscale up --hostname=<hostname>` neu anmelden und beim Login-Link
+das Konto des bestehenden Tailnets wählen. Ein anderes Konto legt den Pi in
+ein neues Tailnet mit neuer IP; Portainer (an die alte IP gebunden) und die
+Freigaben für andere Geräte funktionieren dann nicht mehr. `tailscale logout`
+löscht die `serve`-Konfiguration; danach neu setzen:
+
+```bash
+sudo tailscale serve --bg --https=443 http://127.0.0.1:5001
+```
 
 Portainer hat Zugriff auf den Docker-Socket und damit root-Rechte auf dem Pi;
 es sollte daher aktuell gehalten und nur an die Tailscale-IP gebunden werden.

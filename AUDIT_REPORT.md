@@ -301,18 +301,37 @@ gegen eine Wegwerf-Instanz nachgestellt und nach dem Fix erneut geprüft.
 Verifikation: Test-Stage → pyflakes sauber, **50 Tests OK** (43 bestehende +
 7 neue), keine DeprecationWarnings; im neuen Image keine offenen apt-Updates.
 
-### Betrieb (außerhalb des Repos, beim Betreiber)
+### Betrieb (außerhalb des Repos, erledigt 2026-11-29)
 
-- **Tailscale abgemeldet** seit 2026-11-22 (Node-Key abgelaufen,
-  `NeedsLogin`): `sudo tailscale up`, Key-Ablauf für den Pi ggf. deaktivieren.
-  Bis dahin ist Portainer (an die Tailscale-IP gebunden) nicht erreichbar.
-- Host-Updates: u. a. Kernel 6.18.60, Docker 29.10.1 (Sicherheitsfixes),
-  nginx `deb13u11`, sudo, OpenSSL 3.5.9, glibc (Debian 13.8).
-- Portainer 2.45.3 → 2.45.4 (Sicherheits-Release; erst nach Tailscale-Login,
-  sonst scheitert das Binden an die Tailscale-IP).
-- `unattended-upgrades` ist nicht installiert; Dependabot-Alerts im
-  öffentlichen Repo sind aus; `/srv/motorrad-service/app/.env` ist
-  world-readable (`chmod 600`).
+- **Deploy** von PR #38 auf dem Pi mit vorheriger Sicherung (DB per
+  SQLite-Backup-API, `.env.http`, Rollback-Tag des alten Images).
+- **Tailscale** neu angemeldet (Node-Key war seit 2026-11-22 abgelaufen).
+  Stolperstein: Der erste Login lief mit einem anderen Konto und legte den Pi
+  in ein neues, leeres Tailnet mit neuer IP. Korrektur per `tailscale logout`
+  und erneutem Login im richtigen Tailnet; der Pi erhielt dort seine alte IP
+  zurück. `tailscale logout` löscht die `serve`-Konfiguration, sie musste mit
+  `tailscale serve --bg --https=443 http://127.0.0.1:5001` neu gesetzt werden.
+- **Portainer** 2.45.3 → 2.45.4 (Volume vorher gesichert, Rollback-Tag des
+  alten Images, Datenbank-Migration laut Log sauber). Bindung weiterhin nur an
+  die Tailscale-IP.
+- **Host-Updates** mit Reboot: Kernel 6.18.60, Docker 29.10.1, nginx
+  `deb13u11`, OpenSSL 3.5.9, glibc, sudo. Ein erster Durchlauf ohne
+  `apt update` brachte nur einen Teil der Updates.
+- **`unattended-upgrades`** installiert: täglich nur Debian und
+  Debian-Security, kein automatischer Reboot
+  (`/etc/apt/apt.conf.d/20auto-upgrades`, `52motodb-unattended`). Kernel,
+  Docker und Tailscale bleiben manuell.
+- **`/srv/motorrad-service/app/.env`** gelöscht: ungenutzter Rest aus dem Juni
+  und world-readable; der Container liest nur `/srv/motorrad-service/.env.http`
+  (Rechte `600`).
+- Alte Worktrees und gemergte Branches aufgeräumt.
+
+### Repo-Einstellungen (GitHub, erledigt 2026-11-29)
+
+- **Dependabot:** Alerts und automatische Sicherheits-PRs aktiviert,
+  wöchentliche Versions-Updates über `.github/dependabot.yml` (PR #39).
+- **Secret Scanning** mit Push Protection aktiviert.
+- **Automatisches Löschen** der Head-Branches nach dem Merge aktiviert.
 
 ### Weiterhin bewusst offen
 
