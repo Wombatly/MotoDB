@@ -46,6 +46,53 @@ class InputValidationTestCase(unittest.TestCase):
         self.assertIsNone(safe_next_url("/\\evil.example"))
         self.assertIsNone(safe_next_url("https://evil.example"))
         self.assertIsNone(safe_next_url(""))
+        # Browser entfernen Tab/Zeilenumbruch: "/\t/evil" wuerde zu "//evil".
+        for variant in ("/\t/evil.example", "/\n/evil.example", "/\r/evil.example", "/x\\y"):
+            self.assertIsNone(safe_next_url(variant), repr(variant))
+
+    def test_next_with_newline_redirects_safely_instead_of_500(self):
+        response = self.client.post("/dokumente", data={"motorrad_id": str(self.motorrad_id), "next": "/\n/evil.example"})
+        self.assertEqual(response.status_code, 302)
+        self.assertNotIn("evil", response.headers["Location"])
+
+    def test_api_ignores_non_text_fields_and_oversized_numbers(self):
+        response = self.post_json(
+            "/api/services",
+            {"motorrad_id": self.motorrad_id, "titel": {"a": 1}, "beschreibung": [1], "kategorie": 7,
+             "kilometerstand": "9" * 30, "kosten": "9" * 5000},
+        )
+        self.assertEqual(response.status_code, 201)
+        body = response.get_json()
+        self.assertIsNone(body["titel"])
+        self.assertIsNone(body["beschreibung"])
+        self.assertEqual(body["kategorie"], "7")
+        self.assertIsNone(body["kilometerstand"])
+        self.assertIsNone(body["kosten"])
+
+        from app.utils import parse_int
+        self.assertIsNone(parse_int("²"))
+        self.assertEqual(parse_int("1.500 km²"), 1500)
+        self.assertEqual(parse_int(str(2**63 - 1)), 2**63 - 1)
+        self.assertIsNone(parse_int(str(2**63)))
+        form = self.client.post(f"/motorrad/{self.motorrad_id}/bearbeiten",
+                                data={"marke": "Honda", "modell": "XL 600", "baujahr": "²", "ps": "9" * 40})
+        self.assertEqual(form.status_code, 302)
+
+        template = self.post_json(f"/motorrad/{self.motorrad_id}/datenblatt/reihenfolge", [1])
+        self.assertEqual(template.status_code, 400)
+        self.assertEqual(self.post_json(f"/motorrad/{self.motorrad_id}/datenblatt/reihenfolge", {"order": "x"}).status_code, 400)
+        self.assertEqual(self.post_json(f"/motorrad/{self.motorrad_id}/datenblatt/reihenfolge", {"order": []}).status_code, 204)
+
+    def test_api_sync_handles_at_most_limit_entries_per_request(self):
+        from app.routes import MAX_SYNC_ENTRIES
+        response = self.post_json("/api/sync", {"services": [{"motorrad_id": self.motorrad_id}] * (MAX_SYNC_ENTRIES + 20)})
+        self.assertEqual(response.status_code, 200)
+        body = response.get_json()
+        # Der Rest ist weder bestaetigt noch abgelehnt und bleibt beim Client.
+        self.assertEqual(len(body["accepted"]["services"]), MAX_SYNC_ENTRIES)
+        self.assertEqual(body["rejected"]["services"], [])
+        with self.app.app_context():
+            self.assertEqual(ServiceEntry.query.count(), MAX_SYNC_ENTRIES)
 
     def test_storage_limit_message_uses_configured_limit(self):
         from app.routes import MAX_USER_STORAGE_BYTES, storage_limit_message

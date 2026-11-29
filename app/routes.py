@@ -41,6 +41,8 @@ from app.utils import (
     SERVICE_CHECKLIST_PRESETS,
     TECHNICAL_SPEC_SUGGESTIONS,
     InvalidDateError,
+    clean_text,
+    is_ascii_number,
     parse_date,
     parse_checklist_csv,
     parse_checklist_item_file,
@@ -62,6 +64,7 @@ def _max_storage_mb():
 
 
 MAX_USER_STORAGE_BYTES = _max_storage_mb() * 1024 * 1024  # Limit pro Account
+MAX_SYNC_ENTRIES = 100  # Offline-Eintraege je Liste und /api/sync-Request
 
 
 def storage_limit_message(suffix):
@@ -96,10 +99,16 @@ def owned_motorcycles():
 def safe_next_url(next_url):
     """Return next_url only if it is a safe, app-internal relative path."""
     # "//host" und "/\host" werden von Browsern als protokoll-relative URL
-    # interpretiert und waeren ein Open Redirect.
-    if next_url and next_url.startswith("/") and not next_url.startswith(("//", "/\\")):
-        return next_url
-    return None
+    # interpretiert und waeren ein Open Redirect. Browser entfernen ausserdem
+    # Tab und Zeilenumbruch aus URLs ("/\t/host" wird zu "//host"), und ein
+    # Zeilenumbruch im Location-Header fuehrte zu einem 500er.
+    if not next_url or not next_url.startswith("/") or "\\" in next_url:
+        return None
+    if any(ord(character) < 0x20 or ord(character) == 0x7F for character in next_url):
+        return None
+    if next_url.startswith("//"):
+        return None
+    return next_url
 
 
 def resolve_motorcycle(motorcycles, selected_id):
@@ -656,13 +665,16 @@ def motorcycle_data_sheet_update(motorrad_id):
 @login_required
 def motorcycle_data_sheet_reorder(motorrad_id):
     require_motorcycle_ownership(motorrad_id)
-    payload = request.get_json(silent=True) or {}
+    payload = api_json_object() or {}
+    order = payload.get("order")
+    if not isinstance(order, list):
+        return api_error("Feld 'order' als Liste erwartet.")
     specs = {
         spec.id: spec
         for spec in TechnicalSpec.query.filter_by(motorrad_id=motorrad_id, user_id=current_user.id).all()
     }
     position = 0
-    for raw_id in payload.get("order", []):
+    for raw_id in order:
         spec = specs.get(parse_int(raw_id))
         if spec is not None:
             spec.position = position
@@ -896,16 +908,16 @@ def service_delete(service_id):
 @bp.route("/uploads/<path:filename>")
 @login_required
 def uploaded_file(filename):
-    parts = Path(filename).parts
-    if not parts:
+    # Besitz am aufgeloesten Pfad pruefen, nicht am ersten Segment der URL:
+    # "/uploads/<eigene_id>/../<fremde_id>/..." zeigte sonst fremde Dateien.
+    target = resolve_upload_path(filename)
+    parts = target.relative_to(upload_root()).parts if target else ()
+    if not parts or not is_ascii_number(parts[0]):
         abort(404)
-    try:
-        motorrad_id = int(parts[0])
-    except ValueError:
+    require_motorcycle_ownership(int(parts[0]))
+    if not target.is_file():
         abort(404)
-    require_motorcycle_ownership(motorrad_id)
-    resolve_upload_path(filename)
-    return send_from_directory(current_app.config["UPLOAD_FOLDER"], filename)
+    return send_file(target)
 
 
 @bp.route("/manifest.webmanifest")
@@ -993,8 +1005,11 @@ def api_sync():
     rejected = {"services": [], "checklist_services": []}
 
     def payload_list(key):
+        # Pro Request nur die ersten MAX_SYNC_ENTRIES je Liste. Der Rest wird
+        # weder bestaetigt noch abgelehnt, bleibt also im Offline-Speicher des
+        # Clients und geht mit dem naechsten Sync mit.
         value = data.get(key, [])
-        return value if isinstance(value, list) else []
+        return value[:MAX_SYNC_ENTRIES] if isinstance(value, list) else []
 
     def owned_motorcycle(item):
         motorrad_id = parse_int(item.get("motorrad_id"))
@@ -1064,12 +1079,12 @@ def fill_motorcycle(motorcycle):
 def fill_service(service, data=None):
     """Service-Felder aus dem Formular (Default) oder einem JSON-Dict uebernehmen."""
     data = request.form if data is None else data
-    service.titel = data.get("titel")
+    service.titel = clean_text(data.get("titel"))
     service.datum = parse_date(data.get("datum")) or date.today()
     service.kilometerstand = parse_int(data.get("kilometerstand"))
-    service.beschreibung = data.get("beschreibung")
+    service.beschreibung = clean_text(data.get("beschreibung"))
     service.kosten = parse_int(data.get("kosten"))
-    service.kategorie = data.get("kategorie") or "Sonstiges"
+    service.kategorie = clean_text(data.get("kategorie")) or "Sonstiges"
     service.naechster_service_km = parse_int(data.get("naechster_service_km"))
     service.naechster_service_datum = parse_date(data.get("naechster_service_datum"))
 
@@ -1399,7 +1414,7 @@ def create_checklist_record(template, data, notes, completed_ids, item_notes):
     record = ServiceChecklist(
         motorrad_id=template.motorrad_id,
         user_id=template.user_id,
-        titel=data.get("titel") or template.titel,
+        titel=clean_text(data.get("titel")) or template.titel,
         intervall_km=template.intervall_km,
         intervall_monate=template.intervall_monate,
         datum=parse_date(data.get("datum")) or date.today(),
@@ -1420,7 +1435,7 @@ def create_checklist_record(template, data, notes, completed_ids, item_notes):
                 text=item.text,
                 kommentar_vorlage=item.kommentar_vorlage,
                 erledigt=str(item.id) in completed_ids,
-                anmerkung=item_notes.get(str(item.id)),
+                anmerkung=clean_text(item_notes.get(str(item.id))),
             )
         )
     return record
@@ -1536,7 +1551,7 @@ def create_checklist_record_from_payload(template, data):
     return create_checklist_record(
         template,
         data,
-        data.get("checklist_anmerkungen") or data.get("beschreibung"),
+        clean_text(data.get("checklist_anmerkungen")) or clean_text(data.get("beschreibung")),
         completed_ids,
         item_notes,
     )

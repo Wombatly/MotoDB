@@ -40,6 +40,133 @@ class SecurityTestCase(unittest.TestCase):
         AUTH_ATTEMPTS.clear()
         return app
 
+    def session_id(self, app, user_id):
+        """Wert fuer session["_user_id"] im Format von User.get_id()."""
+        with app.app_context():
+            return db.session.get(User, user_id).get_id()
+
+    def add_user(self, app, username, password="passwort-123", **fields):
+        with app.app_context():
+            user = User(username=username, email=f"{username}@example.com", **fields)
+            user.set_password(password)
+            db.session.add(user)
+            db.session.commit()
+            return user.id
+
+    def login(self, app, username, password="passwort-123"):
+        client = app.test_client()
+        response = client.post("/login", data={"email": f"{username}@example.com", "password": password})
+        self.assertEqual(response.status_code, 302)
+        self.assertTrue(response.headers["Location"].endswith("/"))
+        return client
+
+    def test_upload_path_with_dot_segments_cannot_reach_foreign_files(self):
+        with tempfile.TemporaryDirectory() as tempdir:
+            app = self.build_app(tempdir)
+            owner_id = self.add_user(app, "owner")
+            other_id = self.add_user(app, "other")
+            with app.app_context():
+                own = Motorcycle(user_id=owner_id, marke="Honda", modell="CB500")
+                foreign = Motorcycle(user_id=other_id, marke="BMW", modell="R80")
+                db.session.add_all([own, foreign])
+                db.session.commit()
+                own_id, foreign_id = own.id, foreign.id
+            secret = Path(tempdir, "uploads", str(foreign_id), "documents", "schein.pdf")
+            secret.parent.mkdir(parents=True)
+            secret.write_bytes(b"%PDF-1.4 GEHEIM")
+            mine = Path(tempdir, "uploads", str(own_id), "documents", "eigen.pdf")
+            mine.parent.mkdir(parents=True)
+            mine.write_bytes(b"%PDF-1.4 EIGEN")
+
+            client = app.test_client()
+            with client.session_transaction() as session:
+                session["_user_id"] = self.session_id(app, owner_id)
+                session["_fresh"] = True
+
+            for url in (
+                f"/uploads/{own_id}/../{foreign_id}/documents/schein.pdf",
+                f"/uploads/{own_id}/%2e%2e/{foreign_id}/documents/schein.pdf",
+                f"/uploads/{own_id}/documents/../../{foreign_id}/documents/schein.pdf",
+            ):
+                response = client.get(url)
+                self.assertEqual(response.status_code, 403, url)
+                self.assertNotIn(b"GEHEIM", response.data)
+            self.assertEqual(client.get(f"/uploads/{own_id}/../../motodb.sqlite3").status_code, 400)
+            self.assertEqual(client.get(f"/uploads/{own_id}/documents/fehlt.pdf").status_code, 404)
+            self.assertEqual(client.get("/uploads/²/documents/eigen.pdf").status_code, 404)
+            self.assertEqual(client.get(f"/uploads/{own_id}/documents").status_code, 404)
+            own_response = client.get(f"/uploads/{own_id}/documents/eigen.pdf")
+            self.assertEqual(own_response.status_code, 200)
+            self.assertIn(b"EIGEN", own_response.data)
+            own_response.close()
+
+    def test_sessions_end_on_password_change_and_do_not_survive_account_reuse(self):
+        with tempfile.TemporaryDirectory() as tempdir:
+            app = self.build_app(tempdir)
+            app.config.update(WTF_CSRF_ENABLED=False)
+
+            # Passwortwechsel: dieses Geraet bleibt angemeldet, das andere nicht.
+            self.add_user(app, "pw")
+            first, second = self.login(app, "pw"), self.login(app, "pw")
+            first.post("/account/password", data={
+                "current_password": "passwort-123",
+                "password": "neues-passwort-1",
+                "password_confirm": "neues-passwort-1",
+            })
+            self.assertEqual(first.get("/").status_code, 200)
+            self.assertEqual(second.get("/").status_code, 302)
+
+            # Geloeschtes Konto: ein noch angemeldetes Geraet darf das neue
+            # Konto mit derselben (wiederverwendeten) ID nicht sehen.
+            deleted_id = self.add_user(app, "weg")
+            device_a, device_b = self.login(app, "weg"), self.login(app, "weg")
+            device_a.post("/user/delete", data={"confirmation": "jaloeschen"})
+            new_id = self.add_user(app, "neu")
+            self.assertEqual(new_id, deleted_id)
+            self.assertEqual(device_b.get("/").status_code, 302)
+
+            # Sitzungen im alten Format (nur ID) und kaputte Werte gelten als
+            # abgemeldet statt einen 500er auszuloesen.
+            for value in (str(new_id), f"{new_id}:ä", "²:abc", f"{new_id}:", "x" * 40):
+                legacy = app.test_client()
+                with legacy.session_transaction() as session:
+                    session["_user_id"] = value
+                    session["_fresh"] = True
+                self.assertEqual(legacy.get("/").status_code, 302, value)
+
+    def test_last_admin_cannot_delete_own_account(self):
+        with tempfile.TemporaryDirectory() as tempdir:
+            app = self.build_app(tempdir)
+            app.config.update(WTF_CSRF_ENABLED=False)
+            admin = app.test_client()
+            admin.post("/login", data={"email": "admin@localhost", "password": "change-me-please"})
+
+            response = admin.post("/user/delete", data={"confirmation": "jaloeschen"}, follow_redirects=True)
+            self.assertIn("letzte Admin", response.get_data(as_text=True))
+            with app.app_context():
+                self.assertEqual(User.query.filter_by(is_admin=True).count(), 1)
+
+            # Mit zweitem Admin ist das Loeschen erlaubt.
+            self.add_user(app, "zweiter", is_admin=True)
+            admin.post("/user/delete", data={"confirmation": "jaloeschen"})
+            with app.app_context():
+                self.assertEqual([u.username for u in User.query.filter_by(is_admin=True)], ["zweiter"])
+
+    def test_registered_admin_username_is_not_promoted_when_no_admin_exists(self):
+        with tempfile.TemporaryDirectory() as tempdir:
+            app = self.build_app(tempdir)
+            # Kein Admin mehr, aber jemand hat sich als "admin" registriert.
+            with app.app_context():
+                User.query.filter_by(is_admin=True).delete()
+                db.session.commit()
+            self.add_user(app, "admin", password="eigenes-passwort")
+
+            with self.assertLogs("app", level="WARNING") as logs:
+                restarted = self.build_app(tempdir)
+            self.assertTrue(any("blockiert den Default-Admin" in line for line in logs.output))
+            with restarted.app_context():
+                self.assertEqual(User.query.filter_by(is_admin=True).count(), 0)
+
     def make_png_upload(self):
         image_buffer = BytesIO()
         image = Image.new("RGB", (16, 16), color=(20, 80, 140))
@@ -163,7 +290,7 @@ class SecurityTestCase(unittest.TestCase):
             self.assertEqual(client.get(upload_url).status_code, 302)
 
             with client.session_transaction() as session:
-                session["_user_id"] = str(other_user_id)
+                session["_user_id"] = self.session_id(app, other_user_id)
                 session["_fresh"] = True
 
             self.assertEqual(client.get(upload_url).status_code, 403)
@@ -185,7 +312,7 @@ class SecurityTestCase(unittest.TestCase):
 
             client = app.test_client()
             with client.session_transaction() as session:
-                session["_user_id"] = str(user_id)
+                session["_user_id"] = self.session_id(app, user_id)
                 session["_fresh"] = True
 
             invalid_response = client.post(
@@ -242,7 +369,7 @@ class SecurityTestCase(unittest.TestCase):
 
             client = app.test_client()
             with client.session_transaction() as session:
-                session["_user_id"] = str(user_id)
+                session["_user_id"] = self.session_id(app, user_id)
                 session["_fresh"] = True
 
             response = client.get("/einstellungen")
@@ -296,7 +423,7 @@ class SecurityTestCase(unittest.TestCase):
 
             client = app.test_client()
             with client.session_transaction() as session:
-                session["_user_id"] = str(admin_id)
+                session["_user_id"] = self.session_id(app, admin_id)
                 session["_fresh"] = True
 
             index_response = client.get("/")
@@ -344,7 +471,7 @@ class SecurityTestCase(unittest.TestCase):
 
             client = app.test_client()
             with client.session_transaction() as session:
-                session["_user_id"] = str(user_id)
+                session["_user_id"] = self.session_id(app, user_id)
                 session["_fresh"] = True
 
             checklist_response = client.get("/checklisten/csv-vorlage")
@@ -391,7 +518,7 @@ class SecurityTestCase(unittest.TestCase):
 
             client = app.test_client()
             with client.session_transaction() as session:
-                session["_user_id"] = str(user_id)
+                session["_user_id"] = self.session_id(app, user_id)
                 session["_fresh"] = True
 
             csv_text = "\n".join(
@@ -441,7 +568,7 @@ class SecurityTestCase(unittest.TestCase):
 
             client = app.test_client()
             with client.session_transaction() as session:
-                session["_user_id"] = str(user_id)
+                session["_user_id"] = self.session_id(app, user_id)
                 session["_fresh"] = True
 
             form_response = client.get(f"/motorrad/{motorcycle_id}/checklisten/neu")
@@ -507,7 +634,7 @@ class SecurityTestCase(unittest.TestCase):
 
             client = app.test_client()
             with client.session_transaction() as session:
-                session["_user_id"] = str(admin_id)
+                session["_user_id"] = self.session_id(app, admin_id)
                 session["_fresh"] = True
 
             response = client.post(f"/admin/users/{user_id}/delete")
@@ -556,7 +683,7 @@ class SecurityTestCase(unittest.TestCase):
 
             client = app.test_client()
             with client.session_transaction() as session:
-                session["_user_id"] = str(user_id)
+                session["_user_id"] = self.session_id(app, user_id)
                 session["_fresh"] = True
 
             response = client.post("/user/delete", data={"confirmation": "jaloeschen"})
@@ -603,7 +730,7 @@ class SecurityTestCase(unittest.TestCase):
 
             client = app.test_client()
             with client.session_transaction() as session:
-                session["_user_id"] = str(user_id)
+                session["_user_id"] = self.session_id(app, user_id)
                 session["_fresh"] = True
 
             make_primary_response = client.post(f"/motorrad/{motorcycle_id}/bilder/{second_image_id}/titelbild")
@@ -688,7 +815,7 @@ class SecurityTestCase(unittest.TestCase):
 
             client = app.test_client()
             with client.session_transaction() as session:
-                session["_user_id"] = str(user_id)
+                session["_user_id"] = self.session_id(app, user_id)
                 session["_fresh"] = True
 
             response = client.get("/user/export")
@@ -737,7 +864,7 @@ class SecurityTestCase(unittest.TestCase):
 
             client = app.test_client()
             with client.session_transaction() as session:
-                session["_user_id"] = str(user_id)
+                session["_user_id"] = self.session_id(app, user_id)
                 session["_fresh"] = True
 
             # Einfarbiges PNG knapp ueber dem Limit: wenige KB auf der Leitung,
@@ -793,7 +920,7 @@ class SecurityTestCase(unittest.TestCase):
 
             client = app.test_client()
             with client.session_transaction() as session:
-                session["_user_id"] = str(user_id)
+                session["_user_id"] = self.session_id(app, user_id)
                 session["_fresh"] = True
 
             response = client.post(
@@ -835,7 +962,7 @@ class SecurityTestCase(unittest.TestCase):
 
             client = app.test_client()
             with client.session_transaction() as session:
-                session["_user_id"] = str(admin_id)
+                session["_user_id"] = self.session_id(app, admin_id)
                 session["_fresh"] = True
 
             self.assertIn(b"Standard-Passwort", client.get("/").data)

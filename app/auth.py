@@ -305,7 +305,10 @@ def change_password():
 
         current_user.set_password(password)
         db.session.commit()
-        flash('Dein Passwort wurde geändert.', 'success')
+        # Der neue Hash beendet alle Sitzungen (siehe User.get_id); diese
+        # Sitzung mit dem neuen Fingerprint fortsetzen.
+        login_user(current_user._get_current_object())
+        flash('Dein Passwort wurde geändert. Andere Geräte wurden abgemeldet.', 'success')
         return redirect(url_for('main.index'))
 
     return render_template('auth/change_password.html')
@@ -553,6 +556,12 @@ def user_delete():
         confirmation = request.form.get('confirmation', '').lower()
         if confirmation != 'jaloeschen':
             flash('Bestätigung falsch. Konto wurde nicht gelöscht.', 'danger')
+            return redirect(url_for('auth.user_delete'))
+
+        # Ohne Admin legt der naechste Start den Default-Admin mit bekanntem
+        # Passwort an; den letzten Admin deshalb nicht loeschen lassen.
+        if current_user.is_admin and User.query.filter_by(is_admin=True).count() <= 1:
+            flash('Du bist der letzte Admin. Ernenne zuerst einen anderen Admin.', 'danger')
             return redirect(url_for('auth.user_delete'))
 
         delete_user_uploads(current_user)

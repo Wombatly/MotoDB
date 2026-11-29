@@ -286,6 +286,16 @@ einmalig über `MOTODB_ADMIN_USERNAME`, `MOTODB_ADMIN_EMAIL` und
 `MOTODB_ADMIN_PASSWORD` erzeugt. Das Bootstrap-Passwort muss mindestens 12
 Zeichen lang sein.
 
+Der letzte Admin kann sein eigenes Konto nicht löschen. Gibt es trotzdem
+keinen Admin mehr und existiert bereits ein Konto `admin` (z. B. aus der
+offenen Registrierung), wird es nicht automatisch zum Admin; die App schreibt
+dann eine Warnung ins Log und ein Admin muss über die drei
+`MOTODB_ADMIN_*`-Variablen angelegt werden.
+
+Sitzungen sind an den Passwort-Hash gebunden: Ein Passwortwechsel meldet alle
+anderen Geräte ab. Nach dem Update auf diese Version müssen sich alle Nutzer
+einmal neu anmelden.
+
 Hinweis zu `MOTODB_TRUST_PROXY_HEADERS`: Hinter einem Reverse Proxy (Nginx)
 sieht die App ohne diese Einstellung alle Anfragen von `127.0.0.1`. Das
 IP-basierte Login-Rate-Limit wird dann automatisch deaktiviert (es bleibt das
@@ -692,6 +702,10 @@ Antwort:
 Eintrag wird abgelehnt, wenn das Motorrad nicht dem angemeldeten Nutzer gehört,
 die Checklisten-Vorlage nicht zum Motorrad passt oder ein Datum nicht im Format
 `YYYY-MM-DD` vorliegt. Ungültige Bodies (kein JSON-Objekt) liefern `400`.
+
+Pro Request werden je Liste höchstens 100 Einträge verarbeitet. Weitere
+Einträge erscheinen weder in `accepted` noch in `rejected`, bleiben also im
+Offline-Speicher und gehen beim nächsten Sync mit.
 
 ## Uploads und Belege
 
